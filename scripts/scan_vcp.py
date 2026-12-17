@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import time
 import warnings
 
 import numpy as np
@@ -17,21 +18,22 @@ BENCHMARK = "^HSI"
 RS_THRESHOLD = 60
 MA200_RISING_MONTHS = 1
 
-PIVOT_ORDER = 3
+PIVOT_ORDER = 4
 MIN_CONTRACTIONS = 2
-MAX_CONTRACTIONS = 6
+MAX_CONTRACTIONS = 5
 FIRST_CONT_MIN = 10.0
 FIRST_CONT_MAX = 35.0
 FINAL_CONT_MIN = 3.0
-FINAL_CONT_MAX = 12.0
-TIGHTEN_RATIO = 0.9
+FINAL_CONT_MAX = 10.0
+TIGHTEN_RATIO = 0.85
 
 MIN_BASE_BARS = 15
 MAX_BASE_BARS = 325
-VDU_RATIO = 0.95
+VDU_RATIO = 0.90
 MIN_BREAKOUT_VOL = 1.4
-MAX_EXTENDED_PCT = 12.0
+MAX_EXTENDED_PCT = 10.0
 MIN_AVG_TURNOVER = 30_000_000
+BATCH_SIZE = 40
 
 XLSX_URL = "https://raw.githubusercontent.com/gtong814/hk-ggt-dmi-dashboard/main/ggt_list.xlsx"
 LOCAL_CSV = "data/ggt_tickers.csv"
@@ -54,7 +56,6 @@ def _normalize_hk_tickers(values):
 
 
 def load_tickers():
-    # 1. 優先讀本地已存嘅 data/ggt_tickers.csv
     if os.path.exists(LOCAL_CSV):
         try:
             df = pd.read_csv(LOCAL_CSV)
@@ -66,7 +67,6 @@ def load_tickers():
         except Exception as e:
             print(f"讀取 {LOCAL_CSV} 失敗 ({e})，改由 Excel 來源抓取")
 
-    # 2. 直接從 hk-ggt-dmi-dashboard 讀取 ggt_list.xlsx
     try:
         print("正在從 ggt_list.xlsx 載入港股通名單...")
         df_xlsx = pd.read_excel(XLSX_URL)
@@ -166,7 +166,7 @@ def detect_vcp(df):
             depths[i] <= depths[i - 1] * TIGHTEN_RATIO for i in range(1, len(depths))
         )
         higher_lows_ok = all(
-            cand[i]["trough_price"] >= cand[i - 1]["trough_price"] * 0.98
+            cand[i]["trough_price"] >= cand[i - 1]["trough_price"] * 0.99
             for i in range(1, len(cand))
         )
 
@@ -185,10 +185,26 @@ def detect_vcp(df):
     return False, 0, [], None, None, None
 
 
+def _extract_single_ticker_df(batch_df, ticker):
+    if batch_df is None or batch_df.empty:
+        return pd.DataFrame()
+    if isinstance(batch_df.columns, pd.MultiIndex):
+        lvl0 = batch_df.columns.get_level_values(0)
+        lvl1 = batch_df.columns.get_level_values(1)
+        if ticker in lvl0:
+            sub = batch_df[ticker].copy()
+        elif ticker in lvl1:
+            sub = batch_df.xs(ticker, axis=1, level=1).copy()
+        else:
+            return pd.DataFrame()
+        return sub.dropna(how="all")
+    return batch_df.dropna(how="all")
+
+
 def main():
     os.makedirs("docs", exist_ok=True)
     tickers = load_tickers()
-    print(f"Loaded {len(tickers)} tickers to scan.")
+    print(f"Loaded {len(tickers)} tickers to scan in batches of {BATCH_SIZE}.")
 
     now_hkt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     start_date = now_hkt - datetime.timedelta(days=520)
@@ -203,29 +219,55 @@ def main():
     raw_data = {}
     excess_returns = {}
 
-    for idx, t in enumerate(tickers, 1):
+    for start_idx in range(0, len(tickers), BATCH_SIZE):
+        batch = tickers[start_idx : start_idx + BATCH_SIZE]
         try:
-            df = yf.download(
-                t, start=start_date, end=now_hkt, progress=False, auto_adjust=True
+            batch_df = yf.download(
+                " ".join(batch),
+                start=start_date,
+                end=now_hkt,
+                group_by="ticker",
+                threads=True,
+                progress=False,
+                auto_adjust=True,
             )
-            if df.empty or len(df) < 252:
-                continue
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
+            for t in batch:
+                df = _extract_single_ticker_df(batch_df, t)
+                if df.empty or len(df) < 252:
+                    continue
+                if not {"Close", "High", "Low", "Volume"}.issubset(df.columns):
+                    continue
+                avg_turnover = (df["Close"] * df["Volume"]).rolling(20).mean().iloc[-1]
+                if pd.isna(avg_turnover) or avg_turnover < MIN_AVG_TURNOVER:
+                    continue
+                raw_data[t] = df
+                er = calc_weighted_excess_return(df["Close"], bench_close)
+                if not np.isnan(er):
+                    excess_returns[t] = er
+        except Exception as e:
+            print(f"批次 {start_idx // BATCH_SIZE + 1} 下載異常 ({e})，改逐隻補抓...")
+            for t in batch:
+                try:
+                    df = yf.download(
+                        t, start=start_date, end=now_hkt, progress=False, auto_adjust=True
+                    )
+                    if isinstance(df.columns, pd.MultiIndex):
+                        df.columns = df.columns.get_level_values(0)
+                    if df.empty or len(df) < 252:
+                        continue
+                    avg_turnover = (df["Close"] * df["Volume"]).rolling(20).mean().iloc[-1]
+                    if pd.isna(avg_turnover) or avg_turnover < MIN_AVG_TURNOVER:
+                        continue
+                    raw_data[t] = df
+                    er = calc_weighted_excess_return(df["Close"], bench_close)
+                    if not np.isnan(er):
+                        excess_returns[t] = er
+                except Exception:
+                    continue
 
-            avg_turnover = (df["Close"] * df["Volume"]).rolling(20).mean().iloc[-1]
-            if pd.isna(avg_turnover) or avg_turnover < MIN_AVG_TURNOVER:
-                continue
-
-            raw_data[t] = df
-            er = calc_weighted_excess_return(df["Close"], bench_close)
-            if not np.isnan(er):
-                excess_returns[t] = er
-        except Exception:
-            continue
-
-        if idx % 50 == 0:
-            print(f"Progress: {idx}/{len(tickers)}...")
+        done = min(start_idx + BATCH_SIZE, len(tickers))
+        print(f"Progress: {done}/{len(tickers)}...")
+        time.sleep(0.5)
 
     rs_ranks = {}
     if excess_returns:
@@ -286,16 +328,20 @@ def main():
             ext_pct = (c - pivot) / pivot * 100.0
             not_extended = ext_pct <= MAX_EXTENDED_PCT
             dist_to_pivot = round(float(ext_pct), 2)
+            stalking = (-6.0 <= dist_to_pivot <= 2.0) and vdu_ok and (tt_score >= 7)
         else:
             breaking_out = False
             not_extended = False
             dist_to_pivot = None
+            stalking = False
 
         ready_to_buy = all([tt_pass, vcp_valid, vdu_ok, breaking_out, vol_surge, not_extended])
+        zone_tag = "突破區" if ready_to_buy else ("伏擊區" if stalking else ("觀察區" if vcp_valid else "-"))
 
         if vcp_valid or tt_score >= 6:
             rows.append({
                 "ticker": t,
+                "zone": zone_tag,
                 "close": round(c, 2),
                 "rs_proxy": rs_val,
                 "tt_score": int(tt_score),
