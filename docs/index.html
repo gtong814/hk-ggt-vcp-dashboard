@@ -39,7 +39,7 @@
     }
     .search-box input {
       background: transparent; border: none; color: var(--text);
-      outline: none; font-size: 0.9rem; width: 150px;
+      outline: none; font-size: 0.9rem; width: 170px;
     }
     .search-box input::placeholder { color: var(--muted); }
     button {
@@ -71,7 +71,7 @@
       </div>
       <div class="toolbar">
         <div class="search-box">
-          <input type="text" id="tickerSearch" placeholder="尋找股票編號 (如 2269)" oninput="onSearchInput()" />
+          <input type="text" id="tickerSearch" placeholder="搜尋全部股票 (如 6693)" oninput="onSearchInput()" />
           <button onclick="clearSearch()">清除</button>
         </div>
         <button class="active" onclick="setFilter('all', this)">全部候選</button>
@@ -176,7 +176,7 @@
       const dist = Number(item.dist_pivot_pct);
       if (item.vcp_valid === 1 && item.dist_pivot_pct !== "" && dist >= -6 && dist <= 2) return "伏擊區";
       if (item.vcp_valid === 1) return "觀察區";
-      return "-";
+      return "未達標";
     }
 
     function getFilteredItems() {
@@ -185,13 +185,13 @@
       const hasDigits = /\d/.test(searchQuery);
 
       return allItems.filter(item => {
+        // 若有輸入搜尋關鍵字，直接喺全部已掃描流動性股票入面搜尋
         if (searchQuery) {
           const tStr = String(item.ticker || "").toUpperCase();
           const tNum = normalizeCode(tStr);
-          const matched = hasDigits
+          return hasDigits
             ? (tNum === qNum || tNum.includes(qNum) || tStr.includes(qRaw))
             : tStr.includes(qRaw);
-          if (!matched) return false;
         }
 
         const dist = Number(item.dist_pivot_pct);
@@ -201,7 +201,9 @@
         if (currentFilter === "buy") return item.ready_to_buy === 1;
         if (currentFilter === "vcp_tt") return item.vcp_valid === 1 && item.tt_pass === 1;
         if (currentFilter === "near") return item.vcp_valid === 1 && Number(item.tt_score) >= 6;
-        return true;
+
+        // 預設「全部候選」只顯示 VCP Valid 或 TT >= 6，避免列表過長
+        return item.vcp_valid === 1 || Number(item.tt_score) >= 6;
       });
     }
 
