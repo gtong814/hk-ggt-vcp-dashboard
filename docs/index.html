@@ -64,6 +64,7 @@
         <button onclick="setFilter('vcp_tt', this)">VCP + TT (8/8)</button>
         <button onclick="setFilter('near', this)">VCP + TT ≥ 6/8</button>
         <button onclick="copyTV()">複製 TradingView 清單</button>
+        <button onclick="downloadCSV()">下載 CSV</button>
       </div>
     </div>
 
@@ -105,11 +106,13 @@
   <script>
     let allItems = [];
     let currentFilter = "all";
+    let updatedAtStr = "";
 
     async function loadData() {
       const res = await fetch("./data.json?t=" + Date.now());
       const data = await res.json();
       allItems = data.items || [];
+      updatedAtStr = data.updated_at || "";
       document.getElementById("metaText").textContent =
         `最後更新：${data.updated_at}｜基準：${data.benchmark}｜RS 門檻：${data.rs_threshold ?? 60}`;
       document.getElementById("scannedCount").textContent = data.scanned_count;
@@ -118,6 +121,15 @@
       document.getElementById("buyCount").textContent = data.ready_to_buy_count;
       document.getElementById("tvList").textContent = data.tv_watchlist || "（暫無同時符合 VCP + TT 8/8 標的）";
       render();
+    }
+
+    function getFilteredItems() {
+      return allItems.filter(item => {
+        if (currentFilter === "buy") return item.ready_to_buy === 1;
+        if (currentFilter === "vcp_tt") return item.vcp_valid === 1 && item.tt_pass === 1;
+        if (currentFilter === "near") return item.vcp_valid === 1 && Number(item.tt_score) >= 6;
+        return true;
+      });
     }
 
     function setFilter(mode, btn) {
@@ -129,12 +141,7 @@
 
     function render() {
       const tbody = document.getElementById("tbody");
-      const list = allItems.filter(item => {
-        if (currentFilter === "buy") return item.ready_to_buy === 1;
-        if (currentFilter === "vcp_tt") return item.vcp_valid === 1 && item.tt_pass === 1;
-        if (currentFilter === "near") return item.vcp_valid === 1 && Number(item.tt_score) >= 6;
-        return true;
-      });
+      const list = getFilteredItems();
 
       tbody.innerHTML = list.map(x => {
         const score = x.tt_score ?? (x.tt_pass ? 8 : 0);
@@ -164,6 +171,38 @@
       const txt = document.getElementById("tvList").textContent;
       navigator.clipboard.writeText(txt);
       alert("已複製 TradingView 清單！");
+    }
+
+    function csvCell(val) {
+      const s = String(val ?? "");
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+
+    function downloadCSV() {
+      const list = getFilteredItems();
+      if (!list.length) {
+        alert("目前篩選條件下冇資料可以匯出。");
+        return;
+      }
+      const headers = [
+        "ticker", "close", "rs_proxy", "tt_score", "tt_missing",
+        "vcp_valid", "ready_to_buy", "contractions", "depths_pct",
+        "pivot", "stop_loss", "dist_pivot_pct", "vol_x50d", "base_days"
+      ];
+      const lines = [
+        headers.map(csvCell).join(","),
+        ...list.map(row => headers.map(h => csvCell(row[h])).join(","))
+      ];
+      const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const datePart = (updatedAtStr.match(/\d{4}-\d{2}-\d{2}/) || [new Date().toISOString().slice(0, 10)])[0].replace(/-/g, "");
+      a.href = url;
+      a.download = `HK_VCP_Scan_${datePart}_${currentFilter}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     }
 
     loadData();
