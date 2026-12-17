@@ -11,10 +11,10 @@ import yfinance as yf
 warnings.filterwarnings("ignore")
 
 # ==========================================
-# 1. 全港股通 VCP 參數設定
+# 1. 全港股通 VCP 參數設定 (已微調 RS_THRESHOLD = 60)
 # ==========================================
 BENCHMARK = "^HSI"
-RS_THRESHOLD = 70
+RS_THRESHOLD = 60           # 由 70 微調至 60，貼近港股輪動市況
 MA200_RISING_MONTHS = 1
 
 PIVOT_ORDER = 3
@@ -31,7 +31,7 @@ MAX_BASE_BARS = 325
 VDU_RATIO = 0.95
 MIN_BREAKOUT_VOL = 1.4
 MAX_EXTENDED_PCT = 12.0
-MIN_AVG_TURNOVER = 50_000_000
+MIN_AVG_TURNOVER = 30_000_000  # 放寬至 HK$ 3,000 萬，避免漏掉中小型強勢股
 
 FALLBACK_TICKERS = [
     "0700.HK", "9988.HK", "1810.HK", "1211.HK", "2318.HK",
@@ -158,6 +158,7 @@ def detect_vcp(df):
 def main():
     os.makedirs("docs", exist_ok=True)
     tickers = load_tickers()
+    print(f"Loaded {len(tickers)} tickers to scan.")
     now_hkt = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
     start_date = now_hkt - datetime.timedelta(days=520)
 
@@ -171,7 +172,7 @@ def main():
     raw_data = {}
     excess_returns = {}
 
-    for t in tickers:
+    for idx, t in enumerate(tickers, 1):
         try:
             df = yf.download(
                 t, start=start_date, end=now_hkt, progress=False, auto_adjust=True
@@ -191,6 +192,8 @@ def main():
                 excess_returns[t] = er
         except Exception:
             continue
+        if idx % 50 == 0:
+            print(f"Progress: {idx}/{len(tickers)}...")
 
     rs_ranks = {}
     if excess_returns:
@@ -213,16 +216,20 @@ def main():
         high_52w = float(df["High"].iloc[-250:].max())
         rs_val = float(rs_ranks.get(t, 50.0))
 
-        tt_1 = c > m150 and c > m200
-        tt_2 = m150 > m200
-        tt_3 = check_ma200_rising_strict(ma200, MA200_RISING_MONTHS)
-        tt_4 = m50 > m150 and m50 > m200
-        tt_5 = c > m50
-        tt_6 = c >= low_52w * 1.30
-        tt_7 = c >= high_52w * 0.75
-        tt_8 = rs_val >= RS_THRESHOLD
+        tt_checks = {
+            "C>MA150/200": c > m150 and c > m200,
+            "MA150>200": m150 > m200,
+            "MA200↑": check_ma200_rising_strict(ma200, MA200_RISING_MONTHS),
+            "MA50>150/200": m50 > m150 and m50 > m200,
+            "C>MA50": c > m50,
+            ">30%52wL": c >= low_52w * 1.30,
+            "≤25%52wH": c >= high_52w * 0.75,
+            "RS": rs_val >= RS_THRESHOLD,
+        }
+        tt_score = sum(1 for v in tt_checks.values() if v)
+        tt_pass = tt_score == 8
+        tt_missing = [k for k, v in tt_checks.items() if not v]
 
-        tt_pass = all([tt_1, tt_2, tt_3, tt_4, tt_5, tt_6, tt_7, tt_8])
         vcp_valid, n_cont, depths, pivot, stop, base_len = detect_vcp(df)
 
         vdu_denom = float(vol_ma50.iloc[-1]) if pd.notna(vol_ma50.iloc[-1]) and vol_ma50.iloc[-1] > 0 else 1.0
@@ -244,12 +251,15 @@ def main():
 
         ready_to_buy = all([tt_pass, vcp_valid, vdu_ok, breaking_out, vol_surge, not_extended])
 
-        if tt_pass or vcp_valid:
+        # 只要有 VCP 形態，或者 TT 達 6/8 以上，就列入 Dashboard 候選
+        if vcp_valid or tt_score >= 6:
             rows.append({
                 "ticker": t,
                 "close": round(c, 2),
                 "rs_proxy": rs_val,
+                "tt_score": int(tt_score),
                 "tt_pass": int(tt_pass),
+                "tt_missing": ", ".join(tt_missing) if tt_missing else "ALL OK",
                 "vcp_valid": int(vcp_valid),
                 "ready_to_buy": int(ready_to_buy),
                 "contractions": int(n_cont),
@@ -264,7 +274,7 @@ def main():
     res_df = pd.DataFrame(rows)
     if not res_df.empty:
         res_df = res_df.sort_values(
-            by=["ready_to_buy", "vcp_valid", "tt_pass", "rs_proxy"], ascending=False
+            by=["ready_to_buy", "tt_pass", "vcp_valid", "tt_score", "rs_proxy"], ascending=False
         )
 
     date_str = now_hkt.strftime("%Y%m%d")
@@ -285,6 +295,8 @@ def main():
     payload = {
         "updated_at": now_hkt.strftime("%Y-%m-%d %H:%M HKT"),
         "benchmark": BENCHMARK,
+        "rs_threshold": RS_THRESHOLD,
+        "total_tickers": len(tickers),
         "scanned_count": len(raw_data),
         "matched_count": int(len(res_df)),
         "ready_to_buy_count": int(res_df["ready_to_buy"].sum()) if not res_df.empty else 0,
