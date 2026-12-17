@@ -338,7 +338,7 @@ def main():
         ready_to_buy = all([tt_pass, vcp_valid, vdu_ok, breaking_out, vol_surge, not_extended])
         zone_tag = "突破區" if ready_to_buy else ("伏擊區" if stalking else ("觀察區" if vcp_valid else "-"))
 
-        if vcp_valid or tt_score >= 6:
+        if True:
             rows.append({
                 "ticker": t,
                 "zone": zone_tag,
