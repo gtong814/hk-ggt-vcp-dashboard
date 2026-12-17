@@ -190,7 +190,7 @@ def main():
     tickers = load_tickers()
     print(f"Loaded {len(tickers)} tickers to scan.")
 
-    now_hkt = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    now_hkt = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     start_date = now_hkt - datetime.timedelta(days=520)
 
     bench_df = yf.download(
@@ -264,6 +264,12 @@ def main():
 
         vcp_valid, n_cont, depths, pivot, stop, base_len = detect_vcp(df)
 
+        if stop and stop > 0:
+            ref_price = pivot if (pivot and pivot > 0) else c
+            stop_loss_pct = round(float((stop - ref_price) / ref_price * 100.0), 2)
+        else:
+            stop_loss_pct = None
+
         vdu_denom = (
             float(vol_ma50.iloc[-1])
             if pd.notna(vol_ma50.iloc[-1]) and vol_ma50.iloc[-1] > 0
@@ -301,6 +307,7 @@ def main():
                 "depths_pct": ", ".join(str(x) for x in depths) if depths else "-",
                 "pivot": pivot,
                 "stop_loss": stop,
+                "stop_loss_pct": stop_loss_pct,
                 "dist_pivot_pct": dist_to_pivot,
                 "vol_x50d": round(vol_mult, 2),
                 "base_days": base_len,
