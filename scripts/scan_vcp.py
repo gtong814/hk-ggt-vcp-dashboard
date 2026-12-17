@@ -11,10 +11,10 @@ import yfinance as yf
 warnings.filterwarnings("ignore")
 
 # ==========================================
-# 1. 全港股通 VCP 參數設定 (已微調 RS_THRESHOLD = 60)
+# 1. 全港股通 VCP 參數設定
 # ==========================================
 BENCHMARK = "^HSI"
-RS_THRESHOLD = 60           # 由 70 微調至 60，貼近港股輪動市況
+RS_THRESHOLD = 60
 MA200_RISING_MONTHS = 1
 
 PIVOT_ORDER = 3
@@ -31,32 +31,62 @@ MAX_BASE_BARS = 325
 VDU_RATIO = 0.95
 MIN_BREAKOUT_VOL = 1.4
 MAX_EXTENDED_PCT = 12.0
-MIN_AVG_TURNOVER = 30_000_000  # 放寬至 HK$ 3,000 萬，避免漏掉中小型強勢股
+MIN_AVG_TURNOVER = 30_000_000
+
+XLSX_URL = "https://raw.githubusercontent.com/gtong814/hk-ggt-dmi-dashboard/main/ggt_list.xlsx"
+LOCAL_CSV = "data/ggt_tickers.csv"
 
 FALLBACK_TICKERS = [
     "0700.HK", "9988.HK", "1810.HK", "1211.HK", "2318.HK",
-    "1299.HK", "1177.HK", "2899.HK", "6693.HK", "9880.HK",
-    "0522.HK", "1686.HK", "0020.HK", "2800.HK", "3033.HK"
+    "1299.HK", "1177.HK", "2269.HK", "2899.HK", "6693.HK",
+    "9880.HK", "0522.HK", "1686.HK", "0020.HK", "2800.HK",
+    "3033.HK", "9618.HK", "0981.HK", "9999.HK", "1093.HK"
 ]
 
 
+def _normalize_hk_tickers(values):
+    tickers = []
+    for raw in values:
+        digits = "".join(ch for ch in str(raw) if ch.isdigit())
+        if digits:
+            tickers.append(f"{digits.zfill(5)[-4:]}.HK")
+    return sorted(list(dict.fromkeys(tickers)))
+
+
 def load_tickers():
-    csv_path = "data/ggt_tickers.csv"
-    if os.path.exists(csv_path):
-        df = pd.read_csv(csv_path)
-        col = "ticker" if "ticker" in df.columns else df.columns[0]
-        tickers = []
-        for raw in df[col].dropna().astype(str):
-            t = raw.strip().upper()
-            if not t:
-                continue
-            if t.isdigit():
-                t = f"{t.zfill(4)}.HK"
-            elif not t.endswith(".HK") and not t.startswith("^"):
-                t = f"{t}.HK"
-            tickers.append(t)
+    # 1. 優先讀本地已存嘅 data/ggt_tickers.csv
+    if os.path.exists(LOCAL_CSV):
+        try:
+            df = pd.read_csv(LOCAL_CSV)
+            col = "ticker" if "ticker" in df.columns else df.columns[0]
+            tickers = _normalize_hk_tickers(df[col].dropna().tolist())
+            if len(tickers) > 50:
+                print(f"已從 {LOCAL_CSV} 載入 {len(tickers)} 隻港股通股份")
+                return tickers
+        except Exception as e:
+            print(f"讀取 {LOCAL_CSV} 失敗 ({e})，改由 Excel 來源抓取")
+
+    # 2. 直接從 hk-ggt-dmi-dashboard 讀取 ggt_list.xlsx
+    try:
+        print("正在從 ggt_list.xlsx 載入港股通名單...")
+        df_xlsx = pd.read_excel(XLSX_URL)
+        target_col = None
+        for c in df_xlsx.columns:
+            sample = df_xlsx[c].dropna().astype(str).head(30)
+            valid_cnt = sum(len("".join(ch for ch in x if ch.isdigit())) >= 4 for x in sample)
+            if valid_cnt >= 5:
+                target_col = c
+                break
+        col = target_col if target_col is not None else df_xlsx.columns[0]
+        tickers = _normalize_hk_tickers(df_xlsx[col].dropna().tolist())
         if tickers:
-            return list(dict.fromkeys(tickers))
+            os.makedirs("data", exist_ok=True)
+            pd.DataFrame({"ticker": tickers}).to_csv(LOCAL_CSV, index=False, encoding="utf-8-sig")
+            print(f"成功由 ggt_list.xlsx 載入 {len(tickers)} 隻港股通股份並快取至 {LOCAL_CSV}")
+            return tickers
+    except Exception as e:
+        print(f"讀取 ggt_list.xlsx 失敗 ({e})，改用後備名單")
+
     return FALLBACK_TICKERS
 
 
@@ -159,6 +189,7 @@ def main():
     os.makedirs("docs", exist_ok=True)
     tickers = load_tickers()
     print(f"Loaded {len(tickers)} tickers to scan.")
+
     now_hkt = datetime.datetime.utcnow() + datetime.timedelta(hours=8)
     start_date = now_hkt - datetime.timedelta(days=520)
 
@@ -192,6 +223,7 @@ def main():
                 excess_returns[t] = er
         except Exception:
             continue
+
         if idx % 50 == 0:
             print(f"Progress: {idx}/{len(tickers)}...")
 
@@ -232,7 +264,11 @@ def main():
 
         vcp_valid, n_cont, depths, pivot, stop, base_len = detect_vcp(df)
 
-        vdu_denom = float(vol_ma50.iloc[-1]) if pd.notna(vol_ma50.iloc[-1]) and vol_ma50.iloc[-1] > 0 else 1.0
+        vdu_denom = (
+            float(vol_ma50.iloc[-1])
+            if pd.notna(vol_ma50.iloc[-1]) and vol_ma50.iloc[-1] > 0
+            else 1.0
+        )
         vdu_ratio_curr = float(vol.iloc[-6:-1].mean() / vdu_denom)
         vdu_ok = (vdu_ratio_curr < VDU_RATIO) or (VDU_RATIO >= 1.0)
 
@@ -251,7 +287,6 @@ def main():
 
         ready_to_buy = all([tt_pass, vcp_valid, vdu_ok, breaking_out, vol_surge, not_extended])
 
-        # 只要有 VCP 形態，或者 TT 達 6/8 以上，就列入 Dashboard 候選
         if vcp_valid or tt_score >= 6:
             rows.append({
                 "ticker": t,
@@ -274,7 +309,8 @@ def main():
     res_df = pd.DataFrame(rows)
     if not res_df.empty:
         res_df = res_df.sort_values(
-            by=["ready_to_buy", "tt_pass", "vcp_valid", "tt_score", "rs_proxy"], ascending=False
+            by=["ready_to_buy", "tt_pass", "vcp_valid", "tt_score", "rs_proxy"],
+            ascending=False,
         )
 
     date_str = now_hkt.strftime("%Y%m%d")
