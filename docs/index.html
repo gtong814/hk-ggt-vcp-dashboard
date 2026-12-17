@@ -22,7 +22,7 @@
       color: var(--text);
       padding: 20px;
     }
-    .container { max-width: 1320px; margin: 0 auto; }
+    .container { max-width: 1460px; margin: 0 auto; }
     .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
     .meta { color: var(--muted); font-size: 0.9rem; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
@@ -42,7 +42,7 @@
       padding: 12px; margin-bottom: 16px; font-size: 0.85rem; word-break: break-all;
     }
     .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; min-width: 980px; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; min-width: 1180px; }
     th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; font-size: 0.88rem; }
     th { background: #0b1220; color: var(--muted); }
     .badge-up { background: rgba(22, 163, 74, 0.2); color: #4ade80; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
@@ -60,7 +60,8 @@
       </div>
       <div class="toolbar">
         <button class="active" onclick="setFilter('all', this)">全部候選</button>
-        <button onclick="setFilter('buy', this)">Ready to Buy</button>
+        <button onclick="setFilter('stalk', this)">伏擊區 (-6%~+2%)</button>
+        <button onclick="setFilter('buy', this)">突破區 / Ready to Buy</button>
         <button onclick="setFilter('vcp_tt', this)">VCP + TT (8/8)</button>
         <button onclick="setFilter('near', this)">VCP + TT ≥ 6/8</button>
         <button onclick="copyTV()">複製 TradingView 清單</button>
@@ -85,15 +86,16 @@
         <thead>
           <tr>
             <th>股票</th>
+            <th>狀態區</th>
             <th>現價</th>
             <th>RS Proxy</th>
             <th>TT 分數</th>
             <th>未過條件</th>
             <th>VCP</th>
-            <th>BUY</th>
             <th>收縮次數 / 幅度 %</th>
             <th>Pivot</th>
             <th>止損位</th>
+            <th>止蝕幅度 %</th>
             <th>距 Pivot %</th>
             <th>量倍 (50d)</th>
           </tr>
@@ -123,8 +125,33 @@
       render();
     }
 
+    function getStopPct(item) {
+      if (item.stop_loss_pct !== "" && item.stop_loss_pct !== undefined && item.stop_loss_pct !== null) {
+        return Number(item.stop_loss_pct);
+      }
+      const stop = Number(item.stop_loss);
+      const ref = Number(item.pivot) > 0 ? Number(item.pivot) : Number(item.close);
+      if (stop > 0 && ref > 0) {
+        return Number(((stop - ref) / ref * 100).toFixed(2));
+      }
+      return null;
+    }
+
+    function getZone(item) {
+      if (item.zone && item.zone !== "-") return item.zone;
+      if (item.ready_to_buy === 1) return "突破區";
+      const dist = Number(item.dist_pivot_pct);
+      if (item.vcp_valid === 1 && item.dist_pivot_pct !== "" && dist >= -6 && dist <= 2) return "伏擊區";
+      if (item.vcp_valid === 1) return "觀察區";
+      return "-";
+    }
+
     function getFilteredItems() {
       return allItems.filter(item => {
+        const dist = Number(item.dist_pivot_pct);
+        if (currentFilter === "stalk") {
+          return item.vcp_valid === 1 && item.dist_pivot_pct !== "" && dist >= -6 && dist <= 2;
+        }
         if (currentFilter === "buy") return item.ready_to_buy === 1;
         if (currentFilter === "vcp_tt") return item.vcp_valid === 1 && item.tt_pass === 1;
         if (currentFilter === "near") return item.vcp_valid === 1 && Number(item.tt_score) >= 6;
@@ -146,20 +173,25 @@
       tbody.innerHTML = list.map(x => {
         const score = x.tt_score ?? (x.tt_pass ? 8 : 0);
         const ttCls = score === 8 ? "badge-up" : (score >= 6 ? "badge-warn" : "badge-down");
+        const zone = getZone(x);
+        const zoneCls = zone === "突破區" ? "badge-up" : (zone === "伏擊區" ? "badge-warn" : "missing");
+        const stopPctVal = getStopPct(x);
+        const stopPctText = stopPctVal === null ? "-" : `${stopPctVal}%`;
         const dist = x.dist_pivot_pct === "" ? "-" : `${x.dist_pivot_pct}%`;
         const distCls = Number(x.dist_pivot_pct) >= 0 ? "up" : "down";
         return `
           <tr>
             <td><strong>${x.ticker}</strong></td>
+            <td><span class="${zoneCls}">${zone}</span></td>
             <td>${x.close}</td>
             <td>${x.rs_proxy}</td>
             <td><span class="${ttCls}">${score}/8</span></td>
             <td class="missing">${x.tt_missing || "-"}</td>
             <td><span class="${x.vcp_valid ? "badge-up" : "badge-down"}">${x.vcp_valid ? "YES" : "NO"}</span></td>
-            <td><span class="${x.ready_to_buy ? "badge-up" : "badge-down"}">${x.ready_to_buy ? "BUY" : "-"}</span></td>
             <td>${x.contractions}T (${x.depths_pct})</td>
             <td>${x.pivot || "-"}</td>
             <td class="down">${x.stop_loss || "-"}</td>
+            <td class="down">${stopPctText}</td>
             <td class="${distCls}">${dist}</td>
             <td>${x.vol_x50d}x</td>
           </tr>
@@ -185,13 +217,20 @@
         return;
       }
       const headers = [
-        "ticker", "close", "rs_proxy", "tt_score", "tt_missing",
+        "ticker", "zone", "close", "rs_proxy", "tt_score", "tt_missing",
         "vcp_valid", "ready_to_buy", "contractions", "depths_pct",
-        "pivot", "stop_loss", "dist_pivot_pct", "vol_x50d", "base_days"
+        "pivot", "stop_loss", "stop_loss_pct", "dist_pivot_pct", "vol_x50d", "base_days"
       ];
       const lines = [
         headers.map(csvCell).join(","),
-        ...list.map(row => headers.map(h => csvCell(row[h])).join(","))
+        ...list.map(row => {
+          const enriched = {
+            ...row,
+            zone: getZone(row),
+            stop_loss_pct: getStopPct(row) ?? ""
+          };
+          return headers.map(h => csvCell(enriched[h])).join(",");
+        })
       ];
       const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
