@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pandas numpy yfinance scipy
+          pip install pandas numpy yfinance scipy openpyxl
 
       - name: Run HK GGT VCP Scanner
         run: python scripts/scan_vcp.py
