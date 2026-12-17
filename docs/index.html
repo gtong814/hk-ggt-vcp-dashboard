@@ -31,11 +31,22 @@
     .card .val { font-size: 1.6rem; font-weight: 700; margin-top: 6px; }
     .up { color: var(--up); }
     .down { color: var(--down); }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; align-items: center; }
+    .search-box {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 8px; padding: 4px 8px;
+    }
+    .search-box input {
+      background: transparent; border: none; color: var(--text);
+      outline: none; font-size: 0.9rem; width: 150px;
+    }
+    .search-box input::placeholder { color: var(--muted); }
     button {
       background: var(--card); color: var(--text); border: 1px solid var(--border);
       padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.9rem;
     }
+    .search-box button { padding: 4px 8px; font-size: 0.8rem; }
     button.active, button:hover { border-color: var(--up); }
     .tv-box {
       background: var(--card); border: 1px solid var(--border); border-radius: 10px;
@@ -59,6 +70,10 @@
         <div class="meta" id="metaText">載入中...</div>
       </div>
       <div class="toolbar">
+        <div class="search-box">
+          <input type="text" id="tickerSearch" placeholder="尋找股票編號 (如 2269)" oninput="onSearchInput()" />
+          <button onclick="clearSearch()">清除</button>
+        </div>
         <button class="active" onclick="setFilter('all', this)">全部候選</button>
         <button onclick="setFilter('stalk', this)">伏擊區 (-6%~+2%)</button>
         <button onclick="setFilter('buy', this)">突破區 / Ready to Buy</button>
@@ -108,6 +123,7 @@
   <script>
     let allItems = [];
     let currentFilter = "all";
+    let searchQuery = "";
     let updatedAtStr = "";
 
     async function loadData() {
@@ -122,6 +138,23 @@
       document.getElementById("vcpCount").textContent = data.vcp_valid_count;
       document.getElementById("buyCount").textContent = data.ready_to_buy_count;
       document.getElementById("tvList").textContent = data.tv_watchlist || "（暫無同時符合 VCP + TT 8/8 標的）";
+      render();
+    }
+
+    function normalizeCode(str) {
+      const digitsOnly = String(str || "").replace(/\D/g, "");
+      if (digitsOnly) return digitsOnly.replace(/^0+/, "") || "0";
+      return String(str || "").trim().toUpperCase();
+    }
+
+    function onSearchInput() {
+      searchQuery = document.getElementById("tickerSearch").value.trim();
+      render();
+    }
+
+    function clearSearch() {
+      document.getElementById("tickerSearch").value = "";
+      searchQuery = "";
       render();
     }
 
@@ -147,7 +180,20 @@
     }
 
     function getFilteredItems() {
+      const qRaw = searchQuery.toUpperCase();
+      const qNum = normalizeCode(searchQuery);
+      const hasDigits = /\d/.test(searchQuery);
+
       return allItems.filter(item => {
+        if (searchQuery) {
+          const tStr = String(item.ticker || "").toUpperCase();
+          const tNum = normalizeCode(tStr);
+          const matched = hasDigits
+            ? (tNum === qNum || tNum.includes(qNum) || tStr.includes(qRaw))
+            : tStr.includes(qRaw);
+          if (!matched) return false;
+        }
+
         const dist = Number(item.dist_pivot_pct);
         if (currentFilter === "stalk") {
           return item.vcp_valid === 1 && item.dist_pivot_pct !== "" && dist >= -6 && dist <= 2;
@@ -161,7 +207,7 @@
 
     function setFilter(mode, btn) {
       currentFilter = mode;
-      document.querySelectorAll(".toolbar button").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".toolbar > button").forEach(b => b.classList.remove("active"));
       if (btn) btn.classList.add("active");
       render();
     }
@@ -169,6 +215,11 @@
     function render() {
       const tbody = document.getElementById("tbody");
       const list = getFilteredItems();
+
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; color:#94a3b8; padding:20px;">搵唔到符合條件嘅股票編號</td></tr>`;
+        return;
+      }
 
       tbody.innerHTML = list.map(x => {
         const score = x.tt_score ?? (x.tt_pass ? 8 : 0);
