@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>港股通 VCP 突破掃描 Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --up: #16a34a;     /* 綠升 */
+      --down: #dc2626;   /* 紅跌 */
+      --border: #334155;
+    }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    .meta { color: var(--muted); font-size: 0.9rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .card .label { color: var(--muted); font-size: 0.85rem; }
+    .card .val { font-size: 1.6rem; font-weight: 700; margin-top: 6px; }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    button {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-size: 0.9rem;
+    }
+    button.active, button:hover { border-color: var(--up); }
+    .tv-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; margin-bottom: 16px; font-size: 0.85rem; word-break: break-all;
+    }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; font-size: 0.9rem; }
+    th { background: #0b1220; color: var(--muted); }
+    .badge-up { background: rgba(22, 163, 74, 0.2); color: #4ade80; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+    .badge-down { background: rgba(220, 38, 38, 0.2); color: #f87171; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h2 style="margin:0;">全港股通 VCP Scanner Dashboard</h2>
+        <div class="meta" id="metaText">載入中...</div>
+      </div>
+      <div class="toolbar">
+        <button class="active" onclick="setFilter('all', this)">全部候選</button>
+        <button onclick="setFilter('buy', this)">Ready to Buy</button>
+        <button onclick="setFilter('vcp_tt', this)">VCP Valid + TT</button>
+        <button onclick="copyTV()">複製 TradingView 清單</button>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="card"><div class="label">已掃描流動性股份</div><div class="val" id="scannedCount">-</div></div>
+      <div class="card"><div class="label">符合 TT / VCP 候選</div><div class="val" id="matchedCount">-</div></div>
+      <div class="card"><div class="label">VCP Valid 形態數</div><div class="val up" id="vcpCount">-</div></div>
+      <div class="card"><div class="label">Ready to Buy 突破數</div><div class="val up" id="buyCount">-</div></div>
+    </div>
+
+    <div class="tv-box">
+      <strong>TradingView Watchlist (VCP Valid + Trend Template):</strong>
+      <div id="tvList" style="margin-top:6px; color:#cbd5e1;">-</div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>股票</th>
+          <th>現價</th>
+          <th>RS Proxy</th>
+          <th>TT</th>
+          <th>VCP</th>
+          <th>BUY</th>
+          <th>收縮次數 / 幅度 %</th>
+          <th>Pivot</th>
+          <th>止損位</th>
+          <th>距 Pivot %</th>
+          <th>量倍 (50d)</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    let allItems = [];
+    let currentFilter = "all";
+
+    async function loadData() {
+      const res = await fetch("./data.json?t=" + Date.now());
+      const data = await res.json();
+      allItems = data.items || [];
+      document.getElementById("metaText").textContent =
+        `最後更新：${data.updated_at}｜基準：${data.benchmark}`;
+      document.getElementById("scannedCount").textContent = data.scanned_count;
+      document.getElementById("matchedCount").textContent = data.matched_count;
+      document.getElementById("vcpCount").textContent = data.vcp_valid_count;
+      document.getElementById("buyCount").textContent = data.ready_to_buy_count;
+      document.getElementById("tvList").textContent = data.tv_watchlist || "（暫無同時符合 VCP + TT 標的）";
+      render();
+    }
+
+    function setFilter(mode, btn) {
+      currentFilter = mode;
+      document.querySelectorAll(".toolbar button").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      render();
+    }
+
+    function render() {
+      const tbody = document.getElementById("tbody");
+      const list = allItems.filter(item => {
+        if (currentFilter === "buy") return item.ready_to_buy === 1;
+        if (currentFilter === "vcp_tt") return item.vcp_valid === 1 && item.tt_pass === 1;
+        return true;
+      });
+
+      tbody.innerHTML = list.map(x => {
+        const dist = x.dist_pivot_pct === "" ? "-" : `${x.dist_pivot_pct}%`;
+        const distCls = Number(x.dist_pivot_pct) >= 0 ? "up" : "down";
+        return `
+          <tr>
+            <td><strong>${x.ticker}</strong></td>
+            <td>${x.close}</td>
+            <td>${x.rs_proxy}</td>
+            <td><span class="${x.tt_pass ? "badge-up" : "badge-down"}">${x.tt_pass ? "PASS" : "FAIL"}</span></td>
+            <td><span class="${x.vcp_valid ? "badge-up" : "badge-down"}">${x.vcp_valid ? "YES" : "NO"}</span></td>
+            <td><span class="${x.ready_to_buy ? "badge-up" : "badge-down"}">${x.ready_to_buy ? "BUY" : "-"}</span></td>
+            <td>${x.contractions}T (${x.depths_pct})</td>
+            <td>${x.pivot || "-"}</td>
+            <td class="down">${x.stop_loss || "-"}</td>
+            <td class="${distCls}">${dist}</td>
+            <td>${x.vol_x50d}x</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    function copyTV() {
+      const txt = document.getElementById("tvList").textContent;
+      navigator.clipboard.writeText(txt);
+      alert("已複製 TradingView 清單！");
+    }
+
+    loadData();
+  </script>
+</body>
+</html>
